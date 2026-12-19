@@ -1,5 +1,8 @@
 uname_r=
 size=0x1000000
+kernel_addr_r=0x40400000
+fdt_addr_r=0x48300000
+ramdisk_addr_r=0x4a200000
 cmdline="console=ttyS2,1500000n8 console=tty1 consoleblank=0 loglevel=7 rootwait rw rootfstype=ext4"
 
 enable_uboot_overlays=1

@@ -500,7 +500,21 @@ rockchip_gem_prime_import_sg_table(struct drm_device *drm,
 		ret = rockchip_gem_dma_map_sg(drm, attach, sg, rk_obj);
 
 	if (ret < 0) {
-		DRM_ERROR("failed to import sg table: %d\n", ret);
+		struct scatterlist *entry;
+		size_t bytes = 0, bus_bytes = 0;
+		unsigned int i;
+
+		for_each_sgtable_sg(sg, entry, i) {
+			bytes += entry->length;
+			if (sg_dma_is_bus_address(entry))
+				bus_bytes += entry->length;
+		}
+
+		drm_err_ratelimited(drm,
+				    "PRIME import failed: %d, exporter=%s, task=%s, iommu=%d, dmabuf=%zu, sgt=%u/%u, sg_bytes=%zu, bus_bytes=%zu\n",
+				    ret, attach->dmabuf->exp_name, current->comm,
+				    !!private->domain, attach->dmabuf->size,
+				    sg->nents, sg->orig_nents, bytes, bus_bytes);
 		goto err_free_rk_obj;
 	}
 

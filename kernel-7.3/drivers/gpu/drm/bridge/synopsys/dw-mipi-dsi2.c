@@ -236,7 +236,7 @@ static int cri_fifos_wait_avail(struct dw_mipi_dsi2 *dsi2)
 
 static void dw_mipi_dsi2_set_vid_mode(struct dw_mipi_dsi2 *dsi2)
 {
-	u32 val = 0, mode;
+	u32 val = 0, mode = 0;
 	int ret;
 
 	if (dsi2->mode_flags & MIPI_DSI_MODE_VIDEO_NO_HFP)
@@ -259,10 +259,22 @@ static void dw_mipi_dsi2_set_vid_mode(struct dw_mipi_dsi2 *dsi2)
 
 	regmap_write(dsi2->regmap, DSI2_MODE_CTRL, VIDEO_MODE);
 	ret = regmap_read_poll_timeout(dsi2->regmap, DSI2_MODE_STATUS,
-				       mode, mode & VIDEO_MODE,
+				       mode, mode == VIDEO_MODE,
 				       1000, MODE_STATUS_TIMEOUT_US);
 	if (ret < 0)
-		dev_err(dsi2->dev, "failed to enter video mode\n");
+		dev_err(dsi2->dev, "failed to enter video mode: %d (status %#x)\n",
+			ret, mode);
+	else
+		dev_dbg(dsi2->dev, "entered video mode (status %#x)\n", mode);
+
+	ret = regmap_read(dsi2->regmap, DSI2_PHY_CLK_CFG, &val);
+	if (!ret)
+		dev_dbg(dsi2->dev, "video clock lane: %s, PHY_CLK_CFG=%#x\n",
+			val & CLK_TYPE_MASK ? "non-continuous" : "continuous", val);
+
+	ret = regmap_read(dsi2->regmap, DSI2_IPI_PIX_PKT_CFG, &val);
+	if (!ret)
+		dev_dbg(dsi2->dev, "video IPI packet configuration: %#x\n", val);
 }
 
 static void dw_mipi_dsi2_set_data_stream_mode(struct dw_mipi_dsi2 *dsi2)
@@ -272,7 +284,7 @@ static void dw_mipi_dsi2_set_data_stream_mode(struct dw_mipi_dsi2 *dsi2)
 
 	regmap_write(dsi2->regmap, DSI2_MODE_CTRL, DATA_STREAM_MODE);
 	ret = regmap_read_poll_timeout(dsi2->regmap, DSI2_MODE_STATUS,
-				       mode, mode & DATA_STREAM_MODE,
+				       mode, mode == DATA_STREAM_MODE,
 				       1000, MODE_STATUS_TIMEOUT_US);
 	if (ret < 0)
 		dev_err(dsi2->dev, "failed to enter data stream mode\n");
@@ -280,15 +292,18 @@ static void dw_mipi_dsi2_set_data_stream_mode(struct dw_mipi_dsi2 *dsi2)
 
 static void dw_mipi_dsi2_set_cmd_mode(struct dw_mipi_dsi2 *dsi2)
 {
-	u32 mode;
+	u32 mode = 0;
 	int ret;
 
 	regmap_write(dsi2->regmap, DSI2_MODE_CTRL, COMMAND_MODE);
 	ret = regmap_read_poll_timeout(dsi2->regmap, DSI2_MODE_STATUS,
-				       mode, mode & COMMAND_MODE,
+				       mode, mode == COMMAND_MODE,
 				       1000, MODE_STATUS_TIMEOUT_US);
 	if (ret < 0)
-		dev_err(dsi2->dev, "failed to enter data stream mode\n");
+		dev_err(dsi2->dev, "failed to enter command mode: %d (status %#x)\n",
+			ret, mode);
+	else
+		dev_dbg(dsi2->dev, "entered command mode (status %#x)\n", mode);
 }
 
 static void dw_mipi_dsi2_host_softrst(struct dw_mipi_dsi2 *dsi2)
@@ -630,25 +645,46 @@ static int dw_mipi_dsi2_read(struct dw_mipi_dsi2 *dsi2,
 		return ret;
 	}
 
-	regmap_read(dsi2->regmap, DSI2_CRI_RX_HDR, &val);
+	ret = regmap_read(dsi2->regmap, DSI2_CRI_RX_HDR, &val);
+	if (ret)
+		return ret;
+
 	data_type = val & 0x3f;
+	dev_dbg(dsi2->dev, "DSI RX header %#010x, type %#x\n", val, data_type);
 
-	if (mipi_dsi_packet_format_is_short(data_type)) {
-		for (i = 0; i < len && i < 2; i++)
-			payload[i] = (val >> (8 * (i + 1))) & 0xff;
-
-		return 0;
+	switch (data_type) {
+	case MIPI_DSI_RX_GENERIC_SHORT_READ_RESPONSE_1BYTE:
+	case MIPI_DSI_RX_DCS_SHORT_READ_RESPONSE_1BYTE:
+		payload[0] = (val >> 8) & 0xff;
+		return 1;
+	case MIPI_DSI_RX_GENERIC_SHORT_READ_RESPONSE_2BYTE:
+	case MIPI_DSI_RX_DCS_SHORT_READ_RESPONSE_2BYTE:
+		payload[0] = (val >> 8) & 0xff;
+		if (len > 1)
+			payload[1] = (val >> 16) & 0xff;
+		return min(len, 2);
+	case MIPI_DSI_RX_GENERIC_LONG_READ_RESPONSE:
+	case MIPI_DSI_RX_DCS_LONG_READ_RESPONSE:
+		break;
+	case MIPI_DSI_RX_ACKNOWLEDGE_AND_ERROR_REPORT:
+		dev_err(dsi2->dev, "DSI RX error report %#04x\n", (val >> 8) & 0xffff);
+		return -EIO;
+	default:
+		dev_err(dsi2->dev, "unexpected DSI RX type %#x\n", data_type);
+		return -EPROTO;
 	}
 
 	wc = (val >> 8) & 0xffff;
-	/* Receive payload */
-	for (i = 0; i < len && i < wc; i += 4) {
-		regmap_read(dsi2->regmap, DSI2_CRI_RX_PLD, &val);
+	/* Drain the packet even if the caller requested fewer bytes. */
+	for (i = 0; i < wc; i += 4) {
+		ret = regmap_read(dsi2->regmap, DSI2_CRI_RX_PLD, &val);
+		if (ret)
+			return ret;
 		for (j = 0; j < 4 && j + i < len && j + i < wc; j++)
 			payload[i + j] = val >> (8 * j);
 	}
 
-	return 0;
+	return min(len, (int)wc);
 }
 
 static ssize_t dw_mipi_dsi2_host_transfer(struct mipi_dsi_host *host,
@@ -657,7 +693,10 @@ static ssize_t dw_mipi_dsi2_host_transfer(struct mipi_dsi_host *host,
 	struct dw_mipi_dsi2 *dsi2 = host_to_dsi2(host);
 	bool lpm = msg->flags & MIPI_DSI_MSG_USE_LPM;
 	struct mipi_dsi_packet packet;
-	int ret, nb_bytes;
+	int ret;
+
+	dev_dbg(dsi2->dev, "DSI TX type %#x, tx %zu, rx %zu, LP %d\n",
+		msg->type, msg->tx_len, msg->rx_len, lpm);
 
 	regmap_update_bits(dsi2->regmap, DSI2_DSI_VID_TX_CFG,
 			   LPDT_DISPLAY_CMD_EN,
@@ -678,16 +717,10 @@ static ssize_t dw_mipi_dsi2_host_transfer(struct mipi_dsi_host *host,
 	if (ret)
 		return ret;
 
-	if (msg->rx_buf && msg->rx_len) {
-		ret = dw_mipi_dsi2_read(dsi2, msg);
-		if (ret < 0)
-			return ret;
-		nb_bytes = msg->rx_len;
-	} else {
-		nb_bytes = packet.size;
-	}
+	if (msg->rx_buf && msg->rx_len)
+		return dw_mipi_dsi2_read(dsi2, msg);
 
-	return nb_bytes;
+	return packet.size;
 }
 
 static const struct mipi_dsi_host_ops dw_mipi_dsi2_host_ops = {
@@ -797,6 +830,10 @@ static void dw_mipi_dsi2_mode_set(struct dw_mipi_dsi2 *dsi2,
 	if (ret)
 		DRM_DEBUG_DRIVER("Phy get_lane_mbps() failed\n");
 
+	dev_dbg(dsi2->dev, "%s: pixel clock %d kHz, %u lanes at %u Mbps, flags %#lx\n",
+		adjusted_mode->name, adjusted_mode->clock, lanes, dsi2->lane_mbps,
+		dsi2->mode_flags);
+
 	pm_runtime_get_sync(dsi2->dev);
 
 	dw_mipi_dsi2_host_softrst(dsi2);
@@ -804,25 +841,13 @@ static void dw_mipi_dsi2_mode_set(struct dw_mipi_dsi2 *dsi2,
 
 	dw_mipi_dsi2_work_mode(dsi2, MANUAL_MODE_EN);
 	dw_mipi_dsi2_phy_init(dsi2);
+	dw_mipi_dsi2_tx_option_set(dsi2);
 
 	if (phy_ops->power_on)
 		phy_ops->power_on(dsi2->plat_data->priv_data);
 
-	dw_mipi_dsi2_tx_option_set(dsi2);
-
-	/*
-	 * initial deskew calibration is send after phy_power_on,
-	 * then we can configure clk_type.
-	 */
-
-	regmap_update_bits(dsi2->regmap, DSI2_PHY_CLK_CFG, CLK_TYPE_MASK,
-			   dsi2->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS ? NON_CONTINUOUS_CLK :
-									      CONTINUOUS_CLK);
-
 	regmap_write(dsi2->regmap, DSI2_PWR_UP, POWER_UP);
 	dw_mipi_dsi2_set_cmd_mode(dsi2);
-
-	dw_mipi_dsi2_ipi_set(dsi2);
 }
 
 static void dw_mipi_dsi2_bridge_atomic_pre_enable(struct drm_bridge *bridge,
@@ -848,6 +873,18 @@ static void dw_mipi_dsi2_bridge_atomic_enable(struct drm_bridge *bridge,
 					      struct drm_atomic_commit *state)
 {
 	struct dw_mipi_dsi2 *dsi2 = bridge_to_dsi2(bridge);
+	u32 clock_type = dsi2->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS ?
+			 NON_CONTINUOUS_CLK : CONTINUOUS_CLK;
+	u32 previous;
+	int ret;
+
+	/* Keep non-continuous clock for calibration and panel command traffic. */
+	ret = regmap_read(dsi2->regmap, DSI2_PHY_CLK_CFG, &previous);
+	if (!ret)
+		dev_dbg(dsi2->dev, "video clock handoff after panel commands: PHY_CLK_CFG=%#x, requesting %s clock\n",
+			previous, clock_type ? "non-continuous" : "continuous");
+	regmap_update_bits(dsi2->regmap, DSI2_PHY_CLK_CFG, CLK_TYPE_MASK, clock_type);
+	dw_mipi_dsi2_ipi_set(dsi2);
 
 	/* Switch to video mode for panel-bridge enable & panel enable */
 	if (dsi2->mode_flags & MIPI_DSI_MODE_VIDEO)

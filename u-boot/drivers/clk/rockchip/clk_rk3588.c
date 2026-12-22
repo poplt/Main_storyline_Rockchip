@@ -1956,6 +1956,11 @@ static void rk3588_clk_init(struct rk3588_clk_priv *priv)
 		     (ACLK_TOP_S200_SEL_200M << ACLK_TOP_S200_SEL_SHIFT));
 }
 
+#ifdef CONFIG_XPL_BUILD
+#define SCRU_BASE			0xfd7d0000
+#define SBUSCRU_BASE			0xfd7d8000
+#endif
+
 static int rk3588_clk_probe(struct udevice *dev)
 {
 	struct rk3588_clk_priv *priv = dev_get_priv(dev);
@@ -1968,6 +1973,8 @@ static int rk3588_clk_probe(struct udevice *dev)
 			      B0PLL, LPLL_HZ);
 	rockchip_pll_set_rate(&rk3588_pll_clks[B1PLL], priv->cru,
 			      B1PLL, LPLL_HZ);
+	rockchip_pll_set_rate(&rk3588_pll_clks[SPLL], (void *)SBUSCRU_BASE,
+			      SPLL, SPLL_HZ);
 	if (!priv->armclk_enter_hz) {
 		ret = rockchip_pll_set_rate(&rk3588_pll_clks[LPLL], priv->cru,
 					    LPLL, LPLL_HZ);
@@ -2050,8 +2057,6 @@ U_BOOT_DRIVER(rockchip_rk3588_cru) = {
 };
 
 #ifdef CONFIG_XPL_BUILD
-#define SCRU_BASE			0xfd7d0000
-#define SBUSCRU_BASE			0xfd7d8000
 
 static ulong rk3588_scru_clk_get_rate(struct clk *clk)
 {

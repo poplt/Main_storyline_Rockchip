@@ -12,6 +12,7 @@
 #   ./build.sh fm-uboot
 #   ./build.sh fm-boot
 #   ./build.sh part
+#   ./build.sh clean
 
 set -e
 
@@ -73,7 +74,33 @@ Commands:
   fm-boot   Flash output/extboot.img to eMMC boot partition LBA 0x8000.
             Pass -1 to skip the final reset.
   part      Write the chip GPT partition table, then print it.
+  clean     Run make clean in u-boot and kernel, then remove output/ and .config.
 EOF
+}
+
+clean_all()
+{
+	if [ -d "$RK_SDK_DIR/u-boot" ]; then
+		purple "==> Cleaning u-boot"
+		make -C "$RK_SDK_DIR/u-boot" clean
+	fi
+
+	if [ -d "$RK_SDK_DIR/kernel" ]; then
+		purple "==> Cleaning kernel"
+		make -C "$RK_SDK_DIR/kernel" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- clean
+	fi
+
+	if [ -d "$RK_SDK_DIR/output" ]; then
+		purple "==> Removing output directory"
+		rm -rf "$RK_SDK_DIR/output"
+	fi
+
+	if [ -f "$RK_CONFIG" ]; then
+		purple "==> Removing SDK .config"
+		rm -f "$RK_CONFIG"
+	fi
+
+	purple "==> Clean finished"
 }
 
 case "${1:-}" in
@@ -137,6 +164,10 @@ case "${1:-}" in
 		load_config
 		shift
 		run_logged part "$RK_SCRIPTS_DIR/mk-part.sh" "$@"
+		;;
+	clean)
+		shift
+		clean_all "$@"
 		;;
 
 	help|-h|--help|"")

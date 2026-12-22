@@ -62,6 +62,7 @@ struct dw_mipi_dsi2_rockchip {
 	struct regmap *regmap;
 
 	unsigned int lane_mbps; /* per lane */
+	bool phy_powered;
 	u32 format;
 
 	struct regmap *grf_regmap;
@@ -100,23 +101,53 @@ static int dw_mipi_dsi2_phy_init(void *priv_data)
 static void dw_mipi_dsi2_phy_power_on(void *priv_data)
 {
 	struct dw_mipi_dsi2_rockchip *dsi2 = priv_data;
+	unsigned long requested_rate = dsi2->phy_opts.mipi_dphy.hs_clk_rate;
 	int ret;
+
+	ret = phy_init(dsi2->phy);
+	if (ret) {
+		dev_err(dsi2->dev, "failed to initialize D-PHY: %d\n", ret);
+		return;
+	}
 
 	ret = phy_set_mode(dsi2->phy, PHY_MODE_MIPI_DPHY);
 	if (ret) {
 		dev_err(dsi2->dev, "Failed to set phy mode: %d\n", ret);
-		return;
+		goto err_phy_exit;
 	}
 
-	phy_configure(dsi2->phy, &dsi2->phy_opts);
-	phy_power_on(dsi2->phy);
+	ret = phy_configure(dsi2->phy, &dsi2->phy_opts);
+	if (ret) {
+		dev_err(dsi2->dev, "failed to configure D-PHY: %d\n", ret);
+		goto err_phy_exit;
+	}
+
+	ret = phy_power_on(dsi2->phy);
+	if (ret) {
+		dev_err(dsi2->dev, "failed to power on D-PHY: %d\n", ret);
+		goto err_phy_exit;
+	}
+
+	dsi2->phy_powered = true;
+	dev_info(dsi2->dev, "D-PHY locked: requested %lu Hz, configured %lu Hz (%u lanes)\n",
+		 requested_rate, dsi2->phy_opts.mipi_dphy.hs_clk_rate,
+		 dsi2->phy_opts.mipi_dphy.lanes);
+	return;
+
+err_phy_exit:
+	phy_exit(dsi2->phy);
 }
 
 static void dw_mipi_dsi2_phy_power_off(void *priv_data)
 {
 	struct dw_mipi_dsi2_rockchip *dsi2 = priv_data;
 
+	if (!dsi2->phy_powered)
+		return;
+
 	phy_power_off(dsi2->phy);
+	phy_exit(dsi2->phy);
+	dsi2->phy_powered = false;
 }
 
 static int

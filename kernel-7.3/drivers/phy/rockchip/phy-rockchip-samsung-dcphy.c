@@ -11,6 +11,7 @@
 #include <linux/hw_bitfield.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
+#include <linux/math64.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -1165,7 +1166,8 @@ samsung_mipi_dcphy_pll_round_rate(struct samsung_mipi_dcphy *samsung,
 			max_prediv = DIV_ROUND_CLOSEST_ULL(fin, 6 * MSEC_PER_SEC);
 
 			for (_prediv = min_prediv; _prediv <= max_prediv; _prediv++) {
-				u64 delta, tmp;
+				u64 delta;
+				s64 dsm_num, tmp;
 
 				_fbdiv = DIV_ROUND_CLOSEST_ULL(fvco * _prediv, 2 * fin);
 
@@ -1174,15 +1176,15 @@ samsung_mipi_dcphy_pll_round_rate(struct samsung_mipi_dcphy *samsung,
 					continue;
 
 				/* -32767 ≤ K[15:0] ≤ 32767 */
-				_dsm = ((_prediv * fvco) - (2 * _fbdiv * fin));
-				_dsm = DIV_ROUND_UP_ULL(_dsm << 15, fin);
+				dsm_num = (s64)(_prediv * fvco) - (s64)(2 * _fbdiv * fin);
+				_dsm = div64_s64(dsm_num * (1LL << 15), fin);
 				if (abs(_dsm) > 32767)
 					continue;
 
 				tmp = DIV_ROUND_CLOSEST_ULL((_fbdiv * fin * 2 * 1000), _prediv);
-				tmp += DIV_ROUND_CLOSEST_ULL((_dsm * fin * 1000), _prediv << 15);
+				tmp += div64_s64(_dsm * (s64)fin * 1000, _prediv << 15);
 
-				delta = abs(fvco * MSEC_PER_SEC - tmp);
+				delta = abs_diff(fvco * MSEC_PER_SEC, (u64)tmp);
 				if (delta < min_delta) {
 					best_prediv = _prediv;
 					best_fbdiv = _fbdiv;
@@ -1334,6 +1336,7 @@ samsung_mipi_dphy_data_lane_timing_init(struct samsung_mipi_dcphy *samsung)
 
 static int samsung_mipi_dphy_power_on(struct samsung_mipi_dcphy *samsung)
 {
+	u32 clk_lane;
 	int ret;
 
 	reset_control_assert(samsung->m_phy_rst);
@@ -1354,6 +1357,11 @@ static int samsung_mipi_dphy_power_on(struct samsung_mipi_dcphy *samsung)
 	 * at initial calibration.
 	 */
 	usleep_range(100, 110);
+
+	ret = regmap_read(samsung->regmap, DPHY_MC_GNR_CON0, &clk_lane);
+	if (!ret)
+		dev_dbg(samsung->dev, "D-PHY clock lane before video: enabled=%d ready=%d (MC_GNR_CON0=%#x)\n",
+			!!(clk_lane & PHY_ENABLE), !!(clk_lane & PHY_READY), clk_lane);
 
 	return 0;
 }

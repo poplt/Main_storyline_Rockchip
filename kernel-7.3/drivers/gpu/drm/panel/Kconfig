@@ -1259,6 +1259,26 @@ config DRM_PANEL_EDP
 	  that it can be automatically turned off when the panel goes into a
 	  low power state.
 
+config DRM_PANEL_SIMPLE_DSI
+	tristate "Generic DT-driven MIPI DSI panel (simple-panel-dsi)"
+	depends on OF && DRM_MIPI_DSI && GPIOLIB
+	depends on BACKLIGHT_CLASS_DEVICE
+	select VIDEOMODE_HELPERS
+	help
+	  Generic Device-Tree driven MIPI DSI panel driver compatible with
+	  "simple-panel-dsi". Reads display-timings, DSI lane/format/flags,
+	  delays, and panel-init-sequence / panel-exit-sequence from DT.
+
+config DRM_PANEL_SIMPLE_DSI_DEBUG
+	bool "Enable verbose debug logging for simple-panel-dsi"
+	depends on DRM_PANEL_SIMPLE_DSI
+	default n
+	help
+	  Enable verbose debug logs in panel-simple-dsi by default, including
+	  power/reset timing steps, every DSI init/exit command sent, and
+	  basic DCS readback diagnostics. Can also be toggled at runtime via
+	  panel_simple_dsi.debug=1 on the kernel command line or sysfs.
+
 config DRM_PANEL_SIMPLE
 	tristate "support for simple panels (other than eDP ones)"
 	depends on OF
